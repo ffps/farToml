@@ -17,6 +17,7 @@ static PluginStartupInfo g_fpsi{};
 static HMODULE g_module = nullptr;
 static const GUID PluginGuid = {0x6a91b7c2,0x5f34,0x4a81,{0x9d,0x26,0x41,0x7a,0xb3,0x08,0x52,0xe1}};
 static const GUID DialogGuid = {0x6a91b7c3,0x5f34,0x4a81,{0x9d,0x26,0x41,0x7a,0xb3,0x08,0x52,0xe1}};
+static const GUID CopyDialogGuid = {0x6a91b7c4,0x5f34,0x4a81,{0x9d,0x26,0x41,0x7a,0xb3,0x08,0x52,0xe1}};
 
 struct TomlPanel
 {
@@ -362,6 +363,175 @@ static bool WriteExportFile(const std::wstring& path, const std::string& data)
     return ok;
 }
 
+static std::wstring JoinPath(const std::wstring& dir, const std::wstring& name)
+{
+    if (dir.empty()) return name;
+    if (dir.back() == L'\\' || dir.back() == L'/') return dir + name;
+    return dir + L'\\' + name;
+}
+
+static void ShowCopyMessage(const std::wstring& text)
+{
+    if (!g_fpsi.Message) return;
+    const wchar_t* lines[] = { L"FarToml", text.c_str() };
+    g_fpsi.Message(&PluginGuid, &DialogGuid, FMSG_WARNING | FMSG_MB_OK,
+        nullptr, lines, 2, 0);
+}
+
+static std::string ExportNodeFragment(TomlPanel* panel,
+    const TomlTreeNode* node, const std::wstring& panelName, size_t index)
+{
+    if (!panel || !node) return std::string();
+
+    if (TomlDocument::IsContainer(node->kind))
+    {
+        int firstLine = -1;
+        int lastLine = -1;
+        CollectSourceRange(panel, node, firstLine, lastLine);
+        return firstLine >= 0 && lastLine >= firstLine
+            ? panel->document.Source().Extract(firstLine, lastLine)
+            : std::string();
+    }
+
+    if (node->source.record &&
+        node->source.record->kind == TomlSourceRecord::Assignment &&
+        node->source.record->fullPath == node->path &&
+        node->source.editFirstLine >= 0 &&
+        node->source.editLastLine >= node->source.editFirstLine)
+    {
+        return panel->document.Source().Extract(
+            node->source.editFirstLine, node->source.editLastLine);
+    }
+
+    // Array elements have no independent assignment. Give each one a unique
+    // valid TOML key so several selected elements can coexist in one file.
+    std::string key = "item_" + std::to_string(index + 1);
+    std::string value = node->value;
+    std::string result = key + " = " + value + "\n";
+    return result;
+}
+
+static bool SamePath(const std::wstring& a, const std::wstring& b)
+{
+    wchar_t fullA[32768]{}, fullB[32768]{};
+    const DWORD na = GetFullPathNameW(a.c_str(), 32768, fullA, nullptr);
+    const DWORD nb = GetFullPathNameW(b.c_str(), 32768, fullB, nullptr);
+    return na > 0 && na < 32768 && nb > 0 && nb < 32768 &&
+        _wcsicmp(fullA, fullB) == 0;
+}
+
+// F5: export selected entries into one TOML file.
+// Returns TRUE on success, FALSE on failure or cancellation.
+static intptr_t CopySelection(TomlPanel* panel, GetFilesInfo* Info,
+    const std::wstring& destDir)
+{
+    std::vector<const TomlTreeNode*> nodes;
+    nodes.reserve(Info->ItemsNumber);
+
+    for (size_t i = 0; i < Info->ItemsNumber; ++i)
+    {
+        const intptr_t raw = reinterpret_cast<intptr_t>(
+            Info->PanelItem[i].UserData.Data);
+        if (raw <= 0) return FALSE;
+        const TomlTreeNode* node =
+            panel->document.Tree().Get(static_cast<int>(raw - 1));
+        if (!node) return FALSE;
+        nodes.push_back(node);
+    }
+    if (nodes.empty()) return FALSE;
+
+    const bool multiple = nodes.size() > 1;
+    std::wstring defaultName = multiple
+        ? L"selection.toml"
+        : (Info->PanelItem[0].FileName
+            ? FileStem(Info->PanelItem[0].FileName) : SafeName(nodes[0]->key)) + L".toml";
+    std::wstring target = JoinPath(destDir, defaultName);
+    const bool silent = (Info->OpMode & OPM_SILENT) != 0;
+
+    if (!silent)
+    {
+        if (!g_fpsi.InputBox) return FALSE;
+        const std::wstring prompt = multiple
+            ? L"Copy " + std::to_wstring(nodes.size()) + L" items to:"
+            : L"Copy \"" + (Info->PanelItem[0].FileName
+                ? std::wstring(Info->PanelItem[0].FileName) : defaultName) + L"\" to:";
+        std::vector<wchar_t> buffer(4096);
+        if (!g_fpsi.InputBox(&PluginGuid, &CopyDialogGuid,
+            L"Copy", prompt.c_str(), L"Copy",
+            target.c_str(), buffer.data(), buffer.size(), nullptr,
+            FIB_BUTTONS | FIB_NOUSELASTHISTORY | FIB_EDITPATH))
+            return FALSE;
+
+        target = buffer.data();
+        const size_t first = target.find_first_not_of(L" \t");
+        const size_t last = target.find_last_not_of(L" \t");
+        target = first == std::wstring::npos
+            ? std::wstring() : target.substr(first, last - first + 1);
+        if (target.size() >= 2 && target.front() == L'"' && target.back() == L'"')
+            target = target.substr(1, target.size() - 2);
+        if (target.empty()) return FALSE;
+    }
+
+    const bool rooted = target[0] == L'\\' || target[0] == L'/' ||
+        (target.size() >= 2 && target[1] == L':');
+    if (!rooted) target = JoinPath(destDir, target);
+
+    const bool wantsDirectory = target.back() == L'\\' || target.back() == L'/';
+    wchar_t full[32768]{};
+    const DWORD fullLen = GetFullPathNameW(target.c_str(), 32768, full, nullptr);
+    if (fullLen > 0 && fullLen < 32768) target = full;
+
+    DWORD attributes = GetFileAttributesW(target.c_str());
+    if (wantsDirectory || (attributes != INVALID_FILE_ATTRIBUTES &&
+        (attributes & FILE_ATTRIBUTE_DIRECTORY)))
+    {
+        target = JoinPath(target, defaultName);
+        attributes = GetFileAttributesW(target.c_str());
+    }
+
+    if (SamePath(panel->fileName, target))
+    {
+        ShowCopyMessage(L"Cannot overwrite the TOML file being browsed");
+        return FALSE;
+    }
+
+    if (!silent && attributes != INVALID_FILE_ATTRIBUTES)
+    {
+        const wchar_t* lines[] = {
+            L"Copy", L"File already exists:", target.c_str(), L"Overwrite?"
+        };
+        if (!g_fpsi.Message) return FALSE;
+        const intptr_t answer = g_fpsi.Message(&PluginGuid, &DialogGuid,
+            FMSG_WARNING | FMSG_MB_YESNO, nullptr, lines, 4, 0);
+        if (answer != 0) return FALSE;
+    }
+
+    std::string output;
+    for (size_t i = 0; i < nodes.size(); ++i)
+    {
+        std::string fragment = ExportNodeFragment(
+            panel, nodes[i],
+            Info->PanelItem[i].FileName ? Info->PanelItem[i].FileName : L"",
+            i);
+        if (fragment.empty())
+        {
+            ShowCopyMessage(L"Cannot extract the selected TOML item");
+            return FALSE;
+        }
+        if (!output.empty() && output.back() != '\n') output += '\n';
+        if (!output.empty()) output += '\n';
+        output += fragment;
+        if (output.back() != '\n') output += '\n';
+    }
+
+    if (!WriteExportFile(target, output))
+    {
+        ShowCopyMessage(L"Cannot write file: " + target);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 intptr_t WINAPI GetFilesW(GetFilesInfo* Info)
 {
     try
@@ -381,87 +551,32 @@ intptr_t WINAPI GetFilesW(GetFilesInfo* Info)
             destDir = current;
         }
 
-        bool allOk = true;
-        for (size_t i = 0; i < Info->ItemsNumber; ++i)
+        if (Info->OpMode & (OPM_VIEW | OPM_QUICKVIEW | OPM_EDIT))
         {
-            const PluginPanelItem& item = Info->PanelItem[i];
-            const bool parentItem = item.FileName &&
-                std::wcscmp(item.FileName, L"..") == 0;
-
-            const intptr_t raw = reinterpret_cast<intptr_t>(item.UserData.Data);
-            const TomlTreeNode* node = parentItem
-                ? panel->document.Tree().Get(panel->document.CurrentNode())
-                : (raw > 0
+            bool allOk = true;
+            for (size_t i = 0; i < Info->ItemsNumber; ++i)
+            {
+                const PluginPanelItem& item = Info->PanelItem[i];
+                const intptr_t raw = reinterpret_cast<intptr_t>(item.UserData.Data);
+                const TomlTreeNode* node = raw > 0
                     ? panel->document.Tree().Get(static_cast<int>(raw - 1))
-                    : nullptr);
-            if (!node)
-            {
-                allOk = false;
-                continue;
-            }
+                    : nullptr;
+                if (!node) { allOk = false; continue; }
 
-            std::string fragment;
-            if (parentItem && panel->document.CurrentNode() == 0)
-            {
-                fragment = panel->document.Source().WithBom();
-            }
-            else if (TomlDocument::IsContainer(node->kind))
-            {
-                int firstLine = -1;
-                int lastLine = -1;
-                CollectSourceRange(panel, node, firstLine, lastLine);
-                if (firstLine >= 0 && lastLine >= firstLine)
-                    fragment = panel->document.Source().Extract(firstLine, lastLine);
-            }
-            else if (node->source.record &&
-                node->source.record->kind == TomlSourceRecord::Assignment &&
-                node->source.record->fullPath == node->path &&
-                node->source.editFirstLine >= 0 &&
-                node->source.editLastLine >= node->source.editFirstLine)
-            {
-                fragment = panel->document.Source().Extract(
-                    node->source.editFirstLine, node->source.editLastLine);
-            }
-            else
-            {
-                // Array elements have no independent assignment in the source.
-                // Export their value as a valid standalone TOML assignment.
-                fragment = "value = " + node->value + "\n";
-            }
+                const std::string fragment = ExportNodeFragment(
+                    panel, node, item.FileName ? item.FileName : L"", i);
+                if (fragment.empty()) { allOk = false; continue; }
 
-            if (fragment.empty() && !(parentItem && panel->document.CurrentNode() == 0))
-            {
-                allOk = false;
-                continue;
+                const std::wstring name = item.FileName
+                    ? std::wstring(item.FileName) + L".toml"
+                    : L"export.toml";
+                if (!WriteExportFile(JoinPath(destDir, name), fragment))
+                    allOk = false;
             }
-
-            std::wstring name;
-            if (parentItem)
-            {
-                name = panel->document.CurrentNode() == 0
-                    ? FileStem(panel->fileName)
-                    : BaseName(panel->currentDir);
-            }
-            else if (item.FileName && *item.FileName)
-            {
-                name = FileStem(item.FileName);
-            }
-            else
-            {
-                name = SafeName(node->key);
-            }
-            if (name.empty()) name = L"export";
-            name += L".toml";
-
-            std::wstring output = destDir;
-            if (!output.empty() && output.back() != L'\\' && output.back() != L'/')
-                output += L'\\';
-            output += name;
-
-            if (!WriteExportFile(output, fragment))
-                allOk = false;
+            return allOk ? TRUE : FALSE;
         }
-        return allOk ? TRUE : FALSE;
+
+        return CopySelection(panel, Info, destDir);
     }
     catch (...) { return FALSE; }
 }
