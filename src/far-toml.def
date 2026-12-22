@@ -1,0 +1,16 @@
+LIBRARY "far-toml"
+EXPORTS
+SetStartupInfoW
+GetGlobalInfoW
+GetPluginInfoW
+OpenW
+AnalyseW
+CloseAnalyseW
+ClosePanelW
+GetOpenPanelInfoW
+GetFindDataW
+FreeFindDataW
+SetDirectoryW
+GetFilesW
+ProcessPanelInputW
+CompareW

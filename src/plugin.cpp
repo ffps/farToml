@@ -1,0 +1,574 @@
+// FarToml - FAR Manager 3 x64 plugin.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <cwchar>
+#include <memory>
+#include <string>
+#include <vector>
+#include "plugin.hpp"
+#include "tomldocument.h"
+#include "version.h"
+
+static PluginStartupInfo g_fpsi{};
+static HMODULE g_module = nullptr;
+static const GUID PluginGuid = {0x6a91b7c2,0x5f34,0x4a81,{0x9d,0x26,0x41,0x7a,0xb3,0x08,0x52,0xe1}};
+static const GUID DialogGuid = {0x6a91b7c3,0x5f34,0x4a81,{0x9d,0x26,0x41,0x7a,0xb3,0x08,0x52,0xe1}};
+
+struct TomlPanel
+{
+    std::wstring fileName;
+    std::wstring title;
+    std::wstring currentDir;
+    TomlDocument document;
+};
+struct AnalysisContext
+{
+    std::wstring fileName;
+    std::unique_ptr<TomlDocument> document;
+    std::string error;
+    bool failed = false;
+};
+
+static std::wstring Utf8ToWide(const std::string& s)
+{
+    if (s.empty()) return std::wstring();
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return L"<invalid UTF-8>";
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], n);
+    return out;
+}
+static std::wstring BaseName(const std::wstring& path)
+{
+    const size_t p = path.find_last_of(L"\\/");
+    return p == std::wstring::npos ? path : path.substr(p + 1);
+}
+static std::wstring FileStem(const std::wstring& path)
+{
+    std::wstring name = BaseName(path);
+    const size_t dot = name.find_last_of(L'.');
+    if (dot != std::wstring::npos) name.resize(dot);
+    return name;
+}
+static bool IsTomlFile(const wchar_t* name)
+{
+    if (!name) return false;
+    const std::wstring s(name);
+    const size_t p = s.find_last_of(L'.');
+    return p != std::wstring::npos && _wcsicmp(s.c_str() + p, L".toml") == 0;
+}
+static bool ReadWholeFile(const std::wstring& path, std::string& data)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(h, &size) || size.QuadPart < 0 || size.QuadPart > 64LL * 1024 * 1024)
+    { CloseHandle(h); return false; }
+    data.resize(static_cast<size_t>(size.QuadPart));
+    DWORD got = 0;
+    const BOOL ok = data.empty() || ReadFile(h, &data[0], static_cast<DWORD>(data.size()), &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got != data.size()) return false;
+    if (data.size() >= 2 && ((unsigned char)data[0] == 0xFF || (unsigned char)data[0] == 0xFE)) return false;
+    return true;
+}
+static bool LoadDocument(const std::wstring& path, TomlDocument& doc, std::string& error)
+{
+    std::string text;
+    if (!ReadWholeFile(path, text)) { error = "Cannot read file (or file exceeds 64 MiB / uses unsupported encoding)"; return false; }
+    if (!doc.LoadText(text)) { error = doc.Error(); return false; }
+    return true;
+}
+static void ShowError(const std::wstring& path, const std::string& error)
+{
+    if (!g_fpsi.Message) return;
+    const std::wstring message = Utf8ToWide(error);
+    const wchar_t* lines[] = { L"FarToml: invalid TOML file", path.c_str(), message.c_str(), L"Close" };
+    g_fpsi.Message(&PluginGuid, &DialogGuid, FMSG_WARNING, nullptr, lines, 4, 1);
+}
+static HANDLE MakePanel(const std::wstring& path, std::unique_ptr<TomlDocument> doc)
+{
+    std::unique_ptr<TomlPanel> panel(new TomlPanel());
+    panel->fileName = path;
+    panel->document = std::move(*doc);
+    panel->title = L" TOML: " + BaseName(path);
+    return reinterpret_cast<HANDLE>(panel.release());
+}
+static std::wstring SafeName(const std::string& key)
+{
+    std::wstring name = Utf8ToWide(key);
+    for (wchar_t& c : name)
+    {
+        if (c == L'/' || c == L'\\' || c == L':') c = L'\x2215';
+        else if (c == L'*' || c == L'?' || c == L'"' || c == L'<' || c == L'>' || c == L'|') c = L'_';
+    }
+    if (name.empty()) name = L"(empty)";
+    if (name == L"." || name == L"..") name.insert(name.begin(), L'_');
+    if (name.size() > 200) name.resize(200);
+    return name;
+}
+static std::wstring PanelNameAt(const std::vector<TomlPanelItem>& items, size_t index)
+{
+    if (index >= items.size()) return std::wstring();
+    std::wstring name = SafeName(items[index].key);
+    size_t duplicate = 1;
+    for (size_t i = 0; i < index; ++i)
+        if (SafeName(items[i].key) == name) ++duplicate;
+    if (duplicate > 1) name += L" (" + std::to_wstring(duplicate) + L")";
+    return name;
+}
+static void FreeItems(PluginPanelItem* items, size_t count)
+{
+    if (!items) return;
+    for (size_t i = 0; i < count; ++i)
+    {
+        delete[] items[i].FileName;
+        if (items[i].CustomColumnData)
+        {
+            delete[] items[i].CustomColumnData[0];
+            delete[] items[i].CustomColumnData[1];
+            delete[] items[i].CustomColumnData;
+        }
+        delete[] items[i].Description;
+    }
+    delete[] items;
+}
+static wchar_t* DupWide(const std::wstring& s)
+{
+    wchar_t* p = new wchar_t[s.size() + 1];
+    std::copy(s.begin(), s.end(), p); p[s.size()] = 0; return p;
+}
+static const wchar_t* g_columnTitles[] = { L"Key", L"Type", L"Value", L"Description" };
+static const PanelMode g_panelModes[] = {
+    { L"N,C0,C1,Z", L"0,12,25,0", g_columnTitles, nullptr, nullptr, PMFLAGS_NONE },
+    { L"N,C0,C1,Z", L"0,12,25,0", g_columnTitles, nullptr, nullptr, PMFLAGS_NONE },
+    { L"N,C0,C1,Z", L"0,12,25,0", g_columnTitles, nullptr, nullptr, PMFLAGS_NONE },
+    { L"N,C0,C1,Z", L"0,12,25,0", g_columnTitles, nullptr, nullptr, PMFLAGS_NONE },
+    { L"N,C0,C1,Z", L"0,12,25,0", g_columnTitles, nullptr, nullptr, PMFLAGS_NONE },
+    { L"N,C0,C1,Z", L"0,12,25,0", g_columnTitles, nullptr, nullptr, PMFLAGS_NONE },
+    { L"N,C0,C1,Z", L"0,12,25,0", g_columnTitles, nullptr, nullptr, PMFLAGS_NONE },
+    { L"N,C0,C1,Z", L"0,12,25,0", g_columnTitles, nullptr, nullptr, PMFLAGS_NONE },
+    { L"N,C0,C1,Z", L"0,12,25,0", g_columnTitles, nullptr, nullptr, PMFLAGS_NONE },
+    { L"N,C0,C1,Z", L"0,12,25,0", g_columnTitles, nullptr, nullptr, PMFLAGS_NONE }
+};
+
+extern "C"
+{
+void WINAPI SetStartupInfoW(const PluginStartupInfo* Info)
+{
+    if (Info) g_fpsi = *Info;
+}
+void WINAPI GetGlobalInfoW(GlobalInfo* Info)
+{
+    if (!Info) return;
+    ZeroMemory(Info, sizeof(*Info));
+    Info->StructSize = sizeof(*Info);
+    Info->MinFarVersion = MAKEFARVERSION(3,0,0,0,VS_RELEASE);
+    Info->Version = MAKEFARVERSION(FARTOML_VERSION_MAJOR,FARTOML_VERSION_MINOR,FARTOML_VERSION_PATCH,0,VS_RELEASE);
+    Info->Guid = PluginGuid;
+    Info->Title = L"FarToml";
+    Info->Description = L"TOML browser for FAR Manager";
+    Info->Author = L"Claude (Anthropic)";
+}
+void WINAPI GetPluginInfoW(PluginInfo* Info)
+{
+    if (!Info) return;
+    ZeroMemory(Info, sizeof(*Info));
+    Info->StructSize = sizeof(*Info);
+    Info->Flags = PF_NONE;
+    Info->CommandPrefix = L"toml";
+}
+HANDLE WINAPI AnalyseW(const AnalyseInfo* Info)
+{
+    try
+    {
+        if (!Info || !Info->FileName || !IsTomlFile(Info->FileName)) return nullptr;
+        const bool interactive = (Info->OpMode & (OPM_FIND | OPM_QUICKVIEW | OPM_VIEW | OPM_EDIT)) == 0;
+        std::unique_ptr<AnalysisContext> ctx(new AnalysisContext());
+        ctx->fileName = Info->FileName;
+        ctx->document.reset(new TomlDocument());
+        ctx->failed = !LoadDocument(ctx->fileName, *ctx->document, ctx->error);
+        if (ctx->failed && !interactive) return nullptr;
+        return reinterpret_cast<HANDLE>(ctx.release());
+    }
+    catch (...) { return nullptr; }
+}
+HANDLE WINAPI OpenW(const OpenInfo* Info)
+{
+    if (!Info) return nullptr;
+    try
+    {
+        if (Info->OpenFrom == OPEN_ANALYSE)
+        {
+            const OpenAnalyseInfo* ai = reinterpret_cast<const OpenAnalyseInfo*>(Info->Data);
+            if (!ai || !ai->Handle) return nullptr;
+            AnalysisContext* ctx = reinterpret_cast<AnalysisContext*>(ai->Handle);
+            if (ctx->failed) { ShowError(ctx->fileName, ctx->error); return INVALID_HANDLE_VALUE; }
+            return MakePanel(ctx->fileName, std::move(ctx->document));
+        }
+        if (Info->OpenFrom == OPEN_COMMANDLINE)
+        {
+            const OpenCommandLineInfo* ci = reinterpret_cast<const OpenCommandLineInfo*>(Info->Data);
+            if (!ci || !ci->CommandLine) return nullptr;
+            std::wstring path(ci->CommandLine);
+            while (!path.empty() && (path.front() == L' ' || path.front() == L'\t')) path.erase(path.begin());
+            while (!path.empty() && (path.back() == L' ' || path.back() == L'\t')) path.pop_back();
+            if (path.size() >= 2 && path.front() == L'"' && path.back() == L'"') path = path.substr(1, path.size()-2);
+            wchar_t full[32768]{};
+            const DWORD n = GetFullPathNameW(path.c_str(), 32768, full, nullptr);
+            if (n && n < 32768) path = full;
+            std::unique_ptr<TomlDocument> doc(new TomlDocument()); std::string error;
+            if (!LoadDocument(path, *doc, error)) { ShowError(path, error); return nullptr; }
+            return MakePanel(path, std::move(doc));
+        }
+    }
+    catch (...) {}
+    return nullptr;
+}
+void WINAPI CloseAnalyseW(const CloseAnalyseInfo* Info)
+{
+    if (Info && Info->Handle) delete reinterpret_cast<AnalysisContext*>(Info->Handle);
+}
+void WINAPI ClosePanelW(const ClosePanelInfo* Info)
+{
+    if (Info && Info->hPanel) delete reinterpret_cast<TomlPanel*>(Info->hPanel);
+}
+void WINAPI GetOpenPanelInfoW(OpenPanelInfo* Info)
+{
+    try
+    {
+        if (!Info || !Info->hPanel) return;
+        TomlPanel* p = reinterpret_cast<TomlPanel*>(Info->hPanel);
+        p->title = L" TOML: " + BaseName(p->fileName);
+        if (!p->currentDir.empty()) p->title += L"\\" + p->currentDir;
+        Info->StructSize = sizeof(*Info); Info->Flags = OPIF_ADDDOTS;
+        Info->HostFile = p->fileName.c_str(); Info->CurDir = p->currentDir.c_str();
+        Info->PanelTitle = p->title.c_str(); Info->PanelModesArray = g_panelModes;
+        Info->PanelModesNumber = sizeof(g_panelModes) / sizeof(g_panelModes[0]);
+        Info->StartPanelMode = 3; Info->StartSortMode = SM_UNSORTED; Info->StartSortOrder = 0;
+    }
+    catch (...) {}
+}
+intptr_t WINAPI GetFindDataW(GetFindDataInfo* Info)
+{
+    if (!Info || !Info->hPanel) return FALSE;
+    Info->PanelItem = nullptr;
+    Info->ItemsNumber = 0;
+    TomlPanel* p = reinterpret_cast<TomlPanel*>(Info->hPanel);
+    PluginPanelItem* items = nullptr;
+    size_t allocated = 0;
+    try
+    {
+        const std::vector<TomlPanelItem> data = p->document.Items();
+        items = new PluginPanelItem[data.size()]();
+        allocated = data.size();
+        for (size_t i = 0; i < data.size(); ++i)
+        {
+            const TomlPanelItem& src = data[i]; PluginPanelItem& dst = items[i];
+            dst.FileName = DupWide(PanelNameAt(data, i));
+            const wchar_t** cols = new const wchar_t*[2](); dst.CustomColumnData = cols; dst.CustomColumnNumber = 2;
+            cols[0] = DupWide(Utf8ToWide(src.type)); cols[1] = DupWide(Utf8ToWide(src.value));
+            dst.Description = DupWide(Utf8ToWide(src.description));
+            dst.FileAttributes = src.container ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+            dst.FileSize = src.value.size(); dst.UserData.Data = reinterpret_cast<void*>(static_cast<intptr_t>(src.nodeId + 1));
+        }
+        Info->PanelItem = items; Info->ItemsNumber = data.size(); return TRUE;
+    }
+    catch (...) { FreeItems(items, allocated); return FALSE; }
+}
+void WINAPI FreeFindDataW(const FreeFindDataInfo* Info)
+{
+    if (Info) FreeItems(Info->PanelItem, Info->ItemsNumber);
+}
+intptr_t WINAPI SetDirectoryW(const SetDirectoryInfo* Info)
+{
+    try
+    {
+    if (!Info || !Info->hPanel || !Info->Dir) return FALSE;
+    TomlPanel* p = reinterpret_cast<TomlPanel*>(Info->hPanel);
+    const std::wstring path(Info->Dir);
+    size_t pos = 0;
+    if (!path.empty() && (path[0] == L'\\' || path[0] == L'/'))
+    {
+        p->document.ToRoot();
+        p->currentDir.clear();
+        pos = 1;
+    }
+    while (pos < path.size())
+    {
+        size_t end = path.find_first_of(L"\\/", pos);
+        if (end == std::wstring::npos) end = path.size();
+        const std::wstring part = path.substr(pos, end - pos);
+        pos = end + 1;
+        if (part.empty() || part == L".") continue;
+        if (part == L"..")
+        {
+            if (!p->document.Up()) return FALSE;
+            const size_t slash = p->currentDir.find_last_of(L"\\");
+            p->currentDir = slash == std::wstring::npos ? L"" : p->currentDir.substr(0, slash);
+            continue;
+        }
+        const auto items = p->document.Items();
+        bool found = false;
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            if (PanelNameAt(items, i) == part && items[i].container)
+            {
+                if (!p->document.Enter(static_cast<int>(i))) return FALSE;
+                if (!p->currentDir.empty()) p->currentDir += L"\\";
+                p->currentDir += part;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return FALSE;
+    }
+    return TRUE;
+
+    }
+    catch (...) { return FALSE; }
+}
+intptr_t WINAPI GetFilesW(GetFilesInfo* Info)
+{
+    try
+    {
+    if (!Info || !Info->hPanel || !Info->PanelItem) return FALSE;
+    if ((Info->OpMode & (OPM_VIEW | OPM_QUICKVIEW)) == 0) return FALSE;
+    TomlPanel* p = reinterpret_cast<TomlPanel*>(Info->hPanel);
+    std::wstring destDir = Info->DestPath ? Info->DestPath : L"";
+    if (destDir.empty())
+    {
+        wchar_t current[MAX_PATH * 4]{};
+        const DWORD length = GetCurrentDirectoryW(static_cast<DWORD>(sizeof(current) / sizeof(current[0])), current);
+        if (length == 0 || length >= sizeof(current) / sizeof(current[0])) return FALSE;
+        destDir = current;
+    }
+    bool allOk = true;
+    for (size_t i = 0; i < Info->ItemsNumber; ++i)
+    {
+        const bool parentItem = Info->PanelItem[i].FileName &&
+            std::wcscmp(Info->PanelItem[i].FileName, L"..") == 0;
+        const intptr_t raw = reinterpret_cast<intptr_t>(Info->PanelItem[i].UserData.Data);
+        const TomlTreeNode* node = parentItem
+            ? p->document.Tree().Get(p->document.CurrentNode())
+            : p->document.Tree().Get(static_cast<int>(raw - 1));
+        if (!node) { allOk = false; continue; }
+
+        std::string fragment;
+        if (parentItem && p->document.CurrentNode() == 0)
+            fragment = p->document.Source().text;
+        else if (!TomlDocument::IsContainer(node->kind))
+            fragment = node->value;
+        else if (node->source.editFirstLine >= 0 && node->source.editLastLine >= node->source.editFirstLine)
+            fragment = p->document.Source().Extract(node->source.editFirstLine, node->source.editLastLine);
+        if (fragment.empty()) { allOk = false; continue; }
+
+        std::wstring name = parentItem
+            ? (node->key.empty() ? FileStem(p->fileName) : SafeName(node->key))
+            : SafeName(node->key);
+        name += L".toml";
+        std::wstring out = destDir;
+        if (!out.empty() && out.back() != L'\\' && out.back() != L'/') out += L'\\';
+        out += name;
+        HANDLE h = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) { allOk = false; continue; }
+        DWORD written = 0;
+        const BOOL ok = WriteFile(h, fragment.data(), static_cast<DWORD>(fragment.size()), &written, nullptr);
+        CloseHandle(h);
+        if (!ok || written != fragment.size()) allOk = false;
+    }
+    return allOk ? TRUE : FALSE;
+
+    }
+    catch (...) { return FALSE; }
+}
+static bool WriteBytes(const std::wstring& path, const std::string& data)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+        CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = data.empty() || WriteFile(h, data.data(),
+        static_cast<DWORD>(data.size()), &written, nullptr);
+    CloseHandle(h);
+    return ok && written == data.size();
+}
+
+static bool MakeTempToml(const std::string& text, std::wstring& placeholder,
+    std::wstring& tomlFile)
+{
+    wchar_t tempDir[MAX_PATH + 1]{};
+    wchar_t tempFile[MAX_PATH + 1]{};
+    if (!GetTempPathW(MAX_PATH, tempDir) ||
+        !GetTempFileNameW(tempDir, L"ftv", 0, tempFile))
+        return false;
+
+    placeholder = tempFile;
+    tomlFile = placeholder;
+    if (tomlFile.size() >= 4 &&
+        lstrcmpiW(tomlFile.c_str() + tomlFile.size() - 4, L".tmp") == 0)
+        tomlFile.resize(tomlFile.size() - 4);
+    tomlFile += L".toml";
+
+    if (!WriteBytes(tomlFile, text))
+    {
+        DeleteFileW(placeholder.c_str());
+        return false;
+    }
+    return true;
+}
+
+static void CollectSourceRange(const TomlPanel* panel, const TomlTreeNode* node,
+    int& firstLine, int& lastLine)
+{
+    if (!panel || !node) return;
+    if (node->source.editFirstLine >= 0 &&
+        node->source.editLastLine >= node->source.editFirstLine)
+    {
+        if (firstLine < 0 || node->source.editFirstLine < firstLine)
+            firstLine = node->source.editFirstLine;
+        if (node->source.editLastLine > lastLine)
+            lastLine = node->source.editLastLine;
+    }
+    for (int childId : node->children)
+        CollectSourceRange(panel, panel->document.Tree().Get(childId),
+            firstLine, lastLine);
+}
+
+static bool ShowTomlFragment(TomlPanel* panel, const TomlTreeNode* node)
+{
+    if (!panel || !node || !g_fpsi.Viewer) return false;
+
+    std::string fragment;
+    if (node->kind == TomlTreeNode::Root)
+        fragment = panel->document.Source().text;
+    else
+    {
+        int firstLine = -1;
+        int lastLine = -1;
+        CollectSourceRange(panel, node, firstLine, lastLine);
+        if (firstLine >= 0 && lastLine >= firstLine)
+            fragment = panel->document.Source().Extract(firstLine, lastLine);
+    }
+
+    if (fragment.empty()) return false;
+
+    std::wstring placeholder, tomlFile;
+    if (!MakeTempToml(fragment, placeholder, tomlFile)) return false;
+
+    std::wstring title = Utf8ToWide(node->path);
+    if (title.empty()) title = BaseName(panel->fileName);
+    g_fpsi.Viewer(tomlFile.c_str(), title.c_str(), -1, -1, -1, -1,
+        VF_DISABLEHISTORY, CP_UTF8);
+
+    DeleteFileW(tomlFile.c_str());
+    DeleteFileW(placeholder.c_str());
+    return true;
+}
+
+static bool ShowPluginHelp()
+{
+    if (!g_fpsi.ShowHelp) return false;
+
+    wchar_t modulePath[MAX_PATH * 4]{};
+    const DWORD length = g_module
+        ? GetModuleFileNameW(g_module, modulePath,
+            static_cast<DWORD>(sizeof(modulePath) / sizeof(modulePath[0])))
+        : 0;
+    std::wstring helpFile;
+    if (length && length < sizeof(modulePath) / sizeof(modulePath[0]))
+    {
+        helpFile.assign(modulePath, length);
+        const size_t slash = helpFile.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) helpFile.resize(slash + 1);
+        else helpFile.clear();
+    }
+    else if (g_fpsi.ModuleName)
+    {
+        helpFile = g_fpsi.ModuleName;
+        const size_t slash = helpFile.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) helpFile.resize(slash + 1);
+        else helpFile.clear();
+    }
+    helpFile += L"FarTomlRus.hlf";
+    return g_fpsi.ShowHelp(helpFile.c_str(), nullptr, FHELP_CUSTOMFILE) != FALSE;
+}
+
+static const TomlTreeNode* CurrentPanelNode(TomlPanel* panel, HANDLE hPanel,
+    bool& isParent)
+{
+    isParent = false;
+    if (!panel || !g_fpsi.PanelControl) return nullptr;
+
+    const intptr_t bytes = g_fpsi.PanelControl(
+        hPanel, FCTL_GETCURRENTPANELITEM, 0, nullptr);
+    if (bytes < static_cast<intptr_t>(sizeof(PluginPanelItem))) return nullptr;
+
+    std::vector<unsigned char> buffer(static_cast<size_t>(bytes));
+    FarGetPluginPanelItem request{};
+    request.StructSize = sizeof(request);
+    request.Size = buffer.size();
+    request.Item = reinterpret_cast<PluginPanelItem*>(buffer.data());
+    if (!g_fpsi.PanelControl(hPanel, FCTL_GETCURRENTPANELITEM, 0, &request))
+        return nullptr;
+
+    const PluginPanelItem* item = request.Item;
+    if (!item->UserData.Data)
+    {
+        if (item->FileName && std::wcscmp(item->FileName, L"..") == 0)
+        {
+            isParent = true;
+            return panel->document.Tree().Get(panel->document.CurrentNode());
+        }
+        return nullptr;
+    }
+
+    const intptr_t id = reinterpret_cast<intptr_t>(item->UserData.Data) - 1;
+    return id >= 0 ? panel->document.Tree().Get(static_cast<int>(id)) : nullptr;
+}
+
+intptr_t WINAPI ProcessPanelInputW(const ProcessPanelInputInfo* Info)
+{
+    if (!Info || !Info->hPanel || Info->Rec.EventType != KEY_EVENT ||
+        !Info->Rec.Event.KeyEvent.bKeyDown)
+        return FALSE;
+
+    const WORD key = Info->Rec.Event.KeyEvent.wVirtualKeyCode;
+    const DWORD modifiers = LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED |
+        LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED | SHIFT_PRESSED;
+    if (Info->Rec.Event.KeyEvent.dwControlKeyState & modifiers)
+        return FALSE;
+
+    if (key == VK_F1)
+        return ShowPluginHelp() ? TRUE : FALSE;
+    if (key != VK_F3) return FALSE;
+
+    try
+    {
+        TomlPanel* panel = reinterpret_cast<TomlPanel*>(Info->hPanel);
+        bool isParent = false;
+        const TomlTreeNode* node = CurrentPanelNode(panel, Info->hPanel, isParent);
+        if (!node) return FALSE;
+
+        // F3 on a directory shows that directory; F3 on ".." shows
+        // the current directory. Scalar values use FAR's normal viewer path.
+        if (!isParent && !TomlDocument::IsContainer(node->kind))
+            return FALSE;
+
+        return ShowTomlFragment(panel, node) ? TRUE : FALSE;
+    }
+    catch (...) { return FALSE; }
+}
+intptr_t WINAPI CompareW(const CompareInfo*) { return -2; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
+{
+    if (reason == DLL_PROCESS_ATTACH) g_module = instance;
+    return TRUE;
+}
+}

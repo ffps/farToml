@@ -1,0 +1,16 @@
+$ #Contents
+FarToml - TOML file viewer for FAR Manager.
+
+@FarToml@
+
+.FarToml
+$ # FarToml
+FarToml opens TOML files as FAR Manager panels.
+
+$ # Navigation
+Enter - enter a table or array.
+Backspace - go to the parent level.
+F3 - view the selected TOML fragment.
+
+$ # Version 0.1.0 limitations
+The plugin is read-only. Editing and F5 export are not implemented yet.
