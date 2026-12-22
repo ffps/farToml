@@ -1,0 +1,97 @@
+name: Build FarToml
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Check dependencies
+        shell: pwsh
+        run: |
+          if (!(Test-Path "third_party/far-sdk/plugin.hpp")) {
+            throw "FAR SDK header not found"
+          }
+          if (!(Test-Path "toml11/single_include/toml.hpp")) {
+            throw "toml11 single_include/toml.hpp not found"
+          }
+
+      - name: Build and run tests
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build-tests | Out-Null
+
+          cl /nologo /EHsc /std:c++17 /MD /utf-8 /W4 /I src tests/tomldoc-test.cpp /Fe:build-tests/tomldoc-test.exe
+          if ($LASTEXITCODE -ne 0) { throw "tomldoc-test compilation failed" }
+          & ./build-tests/tomldoc-test.exe
+          if ($LASTEXITCODE -ne 0) { throw "tomldoc-test failed" }
+
+          cl /nologo /EHsc /std:c++17 /MD /utf-8 /W4 /I src /I toml11/single_include tests/toml11tree-test.cpp /Fe:build-tests/toml11tree-test.exe
+          if ($LASTEXITCODE -ne 0) { throw "toml11tree-test compilation failed" }
+          & ./build-tests/toml11tree-test.exe
+          if ($LASTEXITCODE -ne 0) { throw "toml11tree-test failed" }
+
+          cl /nologo /EHsc /std:c++17 /MD /utf-8 /W4 /I src /I toml11/single_include tests/tomldocument-test.cpp /Fe:build-tests/tomldocument-test.exe
+          if ($LASTEXITCODE -ne 0) { throw "tomldocument-test compilation failed" }
+          & ./build-tests/tomldocument-test.exe
+          if ($LASTEXITCODE -ne 0) { throw "tomldocument-test failed" }
+
+      - name: Build plugin DLL
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+
+          cl /nologo /EHsc /std:c++17 /MD /O2 /W3 /utf-8 /DUNICODE /D_UNICODE /I third_party/far-sdk /I toml11/single_include /I src /c src/plugin.cpp /Fo:bin/FarToml.obj
+          if ($LASTEXITCODE -ne 0) { throw "Plugin compilation failed" }
+
+          rc /nologo /I src /Fo bin/far-toml.res src/far-toml.rc
+          if ($LASTEXITCODE -ne 0) { throw "Resource compilation failed" }
+
+          link /nologo /DLL /OUT:bin/far-toml.dll /DEF:src/far-toml.def bin/FarToml.obj bin/far-toml.res kernel32.lib user32.lib
+          if ($LASTEXITCODE -ne 0) { throw "DLL linking failed" }
+
+          Copy-Item help/FarTomlRus.hlf, help/FarTomlEng.hlf bin/
+
+      - name: Prepare release package
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release/FarToml | Out-Null
+          Copy-Item bin/far-toml.dll, bin/FarTomlRus.hlf, bin/FarTomlEng.hlf release/FarToml/
+          Compress-Archive -Path release/FarToml -DestinationPath release/FarToml.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FarToml-${{ github.sha }}
+          path: |
+            bin/far-toml.dll
+            bin/FarTomlRus.hlf
+            bin/FarTomlEng.hlf
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/FarToml.zip
+          generate_release_notes: true
