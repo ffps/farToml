@@ -21,6 +21,8 @@ FarToml — плагин FAR Manager 3 x64 для просмотра и эксп
 
 ## Зависимости
 
+Для локальной сборки:
+
 - Visual Studio 2017 Build Tools, MSVC 14.16.27023 x64;
 - Windows SDK 10.0.17763.0;
 - FAR SDK (`third_party/far-sdk/plugin.hpp`);
@@ -30,10 +32,31 @@ FarToml — плагин FAR Manager 3 x64 для просмотра и эксп
 
 ## Сборка
 
-Из корня проекта запустить `build.cmd`. Результат: `bin/far-toml.dll`.
+### Локально (Windows)
 
-Три набора автономных тестов запускаются командой `build-tests.cmd` из каталога `tests`.
+Из корня проекта запустить:
+
+```cmd
+build.cmd
+```
+
+Результат: `bin/FarToml.dll`.
+
+Автономные тесты запускаются отдельно командой `build-tests.cmd` из каталога `tests`.
+
+### Через GitHub Actions
+
+Сборка выполняется автоматически при push в ветку `main`. Её также можно запустить вручную:
+
+1. Откройте репозиторий на GitHub и перейдите во вкладку **Actions**.
+2. Выберите workflow **Build FarToml**.
+3. Нажмите **Run workflow** и подтвердите запуск для ветки `main`.
+4. После успешного завершения откройте страницу запуска и скачайте архив **FarToml-...** в разделе **Artifacts**.
+
+GitHub Actions использует Windows Server и MSVC, сначала собирает и запускает все три набора тестов, затем компилирует оптимизированную `FarToml.dll`. В артефакт входят DLL и русская/английская справка. Артефакты хранятся 30 дней.
+
+При push тега вида `v*` workflow дополнительно формирует `FarToml.zip` и публикует GitHub Release.
 
 ## Установка
 
-Скопируйте `far-toml.dll`, `FarTomlRus.hlf` и `FarTomlEng.hlf` в каталог плагинов FAR Manager, сохранив все три файла вместе.
+Скопируйте `FarToml.dll`, `FarTomlRus.hlf` и `FarTomlEng.hlf` в каталог плагинов FAR Manager, сохранив все три файла вместе.
