@@ -30,6 +30,13 @@ public:
             parsed_.reset(new toml::ordered_value(
                 toml::parse_str<toml::ordered_type_config>(doc_.text)));
         }
+        catch (const toml::syntax_error& e)
+        {
+            error_ = e.what();
+            if (!e.errors().empty() && !e.errors().front().locations().empty())
+                errorLine_ = static_cast<int>(e.errors().front().locations().front().first.first_line_number());
+            return false;
+        }
         catch (const std::exception& e)
         {
             error_ = e.what();
@@ -63,10 +70,12 @@ public:
         tree_.Clear();
         current_ = 0;
         error_.clear();
+        errorLine_ = 0;
     }
 
     bool IsLoaded() const { return parsed_.get() != nullptr && !tree_.nodes.empty(); }
     const std::string& Error() const { return error_; }
+    int ErrorLine() const { return errorLine_; }
     const TomlDoc& Source() const { return doc_; }
     const TomlSourceIndex& SourceIndex() const { return index_; }
     const TomlTree& Tree() const { return tree_; }
@@ -163,4 +172,5 @@ private:
     std::unique_ptr<toml::ordered_value> parsed_;
     int current_ = 0;
     std::string error_;
+    int errorLine_ = 0;
 };
