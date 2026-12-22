@@ -18,7 +18,7 @@ BEGIN
             VALUE "FileVersion", FARTOML_VERSION_STR
             VALUE "InternalName", "FarToml"
             VALUE "LegalCopyright", "Free"
-            VALUE "OriginalFilename", "far-toml.dll"
+            VALUE "OriginalFilename", "FarToml.dll"
             VALUE "ProductName", "FarToml"
             VALUE "ProductVersion", FARTOML_VERSION_STR
             VALUE "Comments", "Author: Claude (Anthropic)"
