@@ -1,14 +1,21 @@
-$ #Contents
+.Language=English,English
+
+@Contents
+$ #FarToml#
+
 FarToml - TOML file viewer and exporter for FAR Manager.
 
-@FarToml@
+~About~@FarToml@
 
-.FarToml
-$ # FarToml
+@FarToml
+$ #FarToml#
+
 FarToml opens TOML files as FAR Manager panels.
 Press F1 to display this help.
 
-$ # Navigation
+@Navigation
+$ #Navigation#
+
 Enter - enter a table, inline table, or array.
 Backspace - go to the parent level.
 The .. entry returns to the parent section.
@@ -16,20 +23,26 @@ F3 - display the TOML fragment for the selected item.
 F3 on a directory displays the entire corresponding section.
 F3 on .. displays the current section.
 
-$ # Editing
+@Editing
+$ #Editing#
+
 F4 - open the source TOML file in the FAR editor at the selected item's line.
 After leaving the editor, the file is parsed again and the panel is refreshed.
 If the edited file contains a syntax error, the plugin displays an error message with the line number.
 Choose Edit in the error dialog to open the file at the error line.
 
-$ # Export
+@Export
+$ #Export#
+
 F5 - export the selected item to a TOML file.
 When multiple items are selected, their fragments are combined into one file.
 When a single item is selected, only its fragment is exported.
 The plugin asks for confirmation before overwriting an existing file.
 The currently opened source TOML file cannot be overwritten by export.
 
-$ # Notes
+@Notes
+$ #Notes#
+
 The plugin preserves key order and displays tables, inline tables, arrays, and arrays of tables as directories.
 The maximum input file size is 64 MiB.
 Alt+F7 search is not implemented yet.
