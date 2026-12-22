@@ -13,6 +13,8 @@ FarToml - TOML file viewer and exporter for FAR Manager.
 
 ~Notes~@Notes@
 
+~About~@About@
+
 @Navigation
 $ #Navigation#
 
@@ -59,4 +61,10 @@ The plugin preserves key order and displays tables, inline tables, arrays, and a
 
 The maximum input file size is 64 MiB.
 
-Alt+F7 search is not implemented yet.
+
+@About
+$ #About#
+
+FarToml 0.1.0
+
+Project repository: https://github.com/ffps/farToml
