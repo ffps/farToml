@@ -32,6 +32,7 @@ struct AnalysisContext
     std::unique_ptr<TomlDocument> document;
     std::string error;
     bool failed = false;
+    int errorLine = 0;
 };
 
 static std::wstring Utf8ToWide(const std::string& s)
@@ -85,12 +86,60 @@ static bool LoadDocument(const std::wstring& path, TomlDocument& doc, std::strin
     if (!doc.LoadText(text)) { error = doc.Error(); return false; }
     return true;
 }
-static void ShowError(const std::wstring& path, const std::string& error)
+static void AppendWrapped(std::vector<std::wstring>& lines,
+    const std::wstring& text, size_t width)
+{
+    size_t pos = 0;
+    if (text.empty()) { lines.push_back(L""); return; }
+    while (pos < text.size())
+    {
+        size_t end = (std::min)(pos + width, text.size());
+        if (end < text.size())
+        {
+            const size_t space = text.find_last_of(L" \t", end);
+            if (space != std::wstring::npos && space > pos) end = space;
+        }
+        lines.push_back(text.substr(pos, end - pos));
+        pos = end;
+        while (pos < text.size() && (text[pos] == L' ' || text[pos] == L'\t')) ++pos;
+    }
+}
+
+static void ShowError(const std::wstring& path, const std::string& error, int errorLine)
 {
     if (!g_fpsi.Message) return;
+
+    std::vector<std::wstring> lines;
+    lines.push_back(L"FarToml: invalid TOML file");
+    AppendWrapped(lines, path, 88);
+    lines.push_back(errorLine > 0
+        ? L"Error at line " + std::to_wstring(errorLine)
+        : L"Error details:");
+
     const std::wstring message = Utf8ToWide(error);
-    const wchar_t* lines[] = { L"FarToml: invalid TOML file", path.c_str(), message.c_str(), L"Close" };
-    g_fpsi.Message(&PluginGuid, &DialogGuid, FMSG_WARNING, nullptr, lines, 4, 1);
+    size_t pos = 0;
+    while (pos < message.size())
+    {
+        const size_t end = message.find(L'\n', pos);
+        AppendWrapped(lines, message.substr(pos,
+            end == std::wstring::npos ? std::wstring::npos : end - pos), 88);
+        if (end == std::wstring::npos) break;
+        pos = end + 1;
+    }
+    lines.push_back(L"");
+    lines.push_back(L"Edit");
+    lines.push_back(L"Close");
+
+    std::vector<const wchar_t*> items;
+    items.reserve(lines.size());
+    for (const auto& line : lines) items.push_back(line.c_str());
+
+    const intptr_t result = g_fpsi.Message(&PluginGuid, &DialogGuid,
+        FMSG_WARNING, nullptr, items.data(), items.size(), 2);
+    if (result == 0 && g_fpsi.Editor)
+        g_fpsi.Editor(path.c_str(), L"FarToml - TOML error",
+            -1, -1, -1, -1, EF_NONE,
+            errorLine > 0 ? errorLine - 1 : 0, 0, CP_UTF8);
 }
 static HANDLE MakePanel(const std::wstring& path, std::unique_ptr<TomlDocument> doc)
 {
@@ -194,6 +243,7 @@ HANDLE WINAPI AnalyseW(const AnalyseInfo* Info)
         ctx->fileName = Info->FileName;
         ctx->document.reset(new TomlDocument());
         ctx->failed = !LoadDocument(ctx->fileName, *ctx->document, ctx->error);
+        if (ctx->failed) ctx->errorLine = ctx->document->ErrorLine();
         if (ctx->failed && !interactive) return nullptr;
         return reinterpret_cast<HANDLE>(ctx.release());
     }
@@ -209,7 +259,7 @@ HANDLE WINAPI OpenW(const OpenInfo* Info)
             const OpenAnalyseInfo* ai = reinterpret_cast<const OpenAnalyseInfo*>(Info->Data);
             if (!ai || !ai->Handle) return nullptr;
             AnalysisContext* ctx = reinterpret_cast<AnalysisContext*>(ai->Handle);
-            if (ctx->failed) { ShowError(ctx->fileName, ctx->error); return INVALID_HANDLE_VALUE; }
+            if (ctx->failed) { ShowError(ctx->fileName, ctx->error, ctx->errorLine); return INVALID_HANDLE_VALUE; }
             return MakePanel(ctx->fileName, std::move(ctx->document));
         }
         if (Info->OpenFrom == OPEN_COMMANDLINE)
@@ -224,7 +274,7 @@ HANDLE WINAPI OpenW(const OpenInfo* Info)
             const DWORD n = GetFullPathNameW(path.c_str(), 32768, full, nullptr);
             if (n && n < 32768) path = full;
             std::unique_ptr<TomlDocument> doc(new TomlDocument()); std::string error;
-            if (!LoadDocument(path, *doc, error)) { ShowError(path, error); return nullptr; }
+            if (!LoadDocument(path, *doc, error)) { ShowError(path, error, doc->ErrorLine()); return nullptr; }
             return MakePanel(path, std::move(doc));
         }
     }
