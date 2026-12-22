@@ -1,17 +1,12 @@
-.Language=English,English
-
 @Contents
 $ #FarToml#
 
 FarToml - TOML file viewer and exporter for FAR Manager.
 
-~About~@FarToml@
-
-@FarToml
-$ #FarToml#
-
-FarToml opens TOML files as FAR Manager panels.
-Press F1 to display this help.
+~Navigation~@Navigation@
+~Editing~@Editing@
+~Export~@Export@
+~Notes~@Notes@
 
 @Navigation
 $ #Navigation#
