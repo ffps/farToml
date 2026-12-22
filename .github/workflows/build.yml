@@ -27,47 +27,47 @@ jobs:
       - name: Check dependencies
         shell: pwsh
         run: |
-          if (!(Test-Path "third_party/far-sdk/plugin.hpp")) {
-            throw "FAR SDK header not found"
-          }
-          if (!(Test-Path "toml11/single_include/toml.hpp")) {
-            throw "toml11 single_include/toml.hpp not found"
-          }
+          if (!(Test-Path "third_party/far-sdk/plugin.hpp")) { throw "FAR SDK header not found" }
+          if (!(Test-Path "toml11/single_include/toml.hpp")) { throw "toml11 single_include/toml.hpp not found" }
 
       - name: Build and run tests
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path build-tests | Out-Null
-
           cl /nologo /EHsc /std:c++17 /MD /utf-8 /W4 /I src tests/tomldoc-test.cpp /Fe:build-tests/tomldoc-test.exe
           if ($LASTEXITCODE -ne 0) { throw "tomldoc-test compilation failed" }
           & ./build-tests/tomldoc-test.exe
           if ($LASTEXITCODE -ne 0) { throw "tomldoc-test failed" }
-
           cl /nologo /EHsc /std:c++17 /MD /utf-8 /W4 /I src /I toml11/single_include tests/toml11tree-test.cpp /Fe:build-tests/toml11tree-test.exe
           if ($LASTEXITCODE -ne 0) { throw "toml11tree-test compilation failed" }
           & ./build-tests/toml11tree-test.exe
           if ($LASTEXITCODE -ne 0) { throw "toml11tree-test failed" }
-
           cl /nologo /EHsc /std:c++17 /MD /utf-8 /W4 /I src /I toml11/single_include tests/tomldocument-test.cpp /Fe:build-tests/tomldocument-test.exe
           if ($LASTEXITCODE -ne 0) { throw "tomldocument-test compilation failed" }
           & ./build-tests/tomldocument-test.exe
           if ($LASTEXITCODE -ne 0) { throw "tomldocument-test failed" }
 
-      - name: Build plugin DLL
+      - name: Build plugin DLL variants
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path bin | Out-Null
 
+          # Baseline: current speed-oriented optimization settings.
           cl /nologo /EHsc /std:c++17 /MD /O2 /Gy /Gw /W3 /utf-8 /DUNICODE /D_UNICODE /I third_party/far-sdk /I toml11/single_include /I src /c src/plugin.cpp /Fo:bin/FarToml.obj
-          if ($LASTEXITCODE -ne 0) { throw "Plugin compilation failed" }
-
+          if ($LASTEXITCODE -ne 0) { throw "Baseline plugin compilation failed" }
           rc /nologo /I src /Fo bin/far-toml.res src/far-toml.rc
           if ($LASTEXITCODE -ne 0) { throw "Resource compilation failed" }
-
           link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /OUT:bin/far-toml.dll /DEF:src/far-toml.def bin/FarToml.obj bin/far-toml.res kernel32.lib user32.lib
-          if ($LASTEXITCODE -ne 0) { throw "DLL linking failed" }
+          if ($LASTEXITCODE -ne 0) { throw "Baseline DLL linking failed" }
 
+          # Size-oriented candidate: /O1 plus whole-program optimization.
+          cl /nologo /EHsc /std:c++17 /MD /O1 /Gy /Gw /GL /W3 /utf-8 /DUNICODE /D_UNICODE /I third_party/far-sdk /I toml11/single_include /I src /c src/plugin.cpp /Fo:bin/FarToml-size.obj
+          if ($LASTEXITCODE -ne 0) { throw "Compact plugin compilation failed" }
+          link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /OUT:bin/far-toml-size.dll /DEF:src/far-toml.def bin/FarToml-size.obj bin/far-toml.res kernel32.lib user32.lib
+          if ($LASTEXITCODE -ne 0) { throw "Compact DLL linking failed" }
+
+          Write-Host "DLL sizes:"
+          Get-Item bin/far-toml.dll, bin/far-toml-size.dll | Select-Object Name, Length | Format-Table -AutoSize
           Copy-Item help/FarTomlRus.hlf, help/FarTomlEng.hlf bin/
 
       - name: Prepare release package
@@ -84,6 +84,7 @@ jobs:
           name: FarToml-${{ github.sha }}
           path: |
             bin/far-toml.dll
+            bin/far-toml-size.dll
             bin/FarTomlRus.hlf
             bin/FarTomlEng.hlf
           if-no-files-found: error
