@@ -333,57 +333,135 @@ intptr_t WINAPI SetDirectoryW(const SetDirectoryInfo* Info)
     }
     catch (...) { return FALSE; }
 }
+static void CollectSourceRange(const TomlPanel* panel, const TomlTreeNode* node,
+    int& firstLine, int& lastLine);
+
+static bool WriteExportFile(const std::wstring& path, const std::string& data)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+
+    bool ok = true;
+    std::size_t offset = 0;
+    while (offset < data.size())
+    {
+        const DWORD chunk = static_cast<DWORD>(
+            (std::min)(data.size() - offset, static_cast<std::size_t>(1024 * 1024)));
+        DWORD written = 0;
+        if (!WriteFile(h, data.data() + offset, chunk, &written, nullptr) ||
+            written != chunk)
+        {
+            ok = false;
+            break;
+        }
+        offset += written;
+    }
+    CloseHandle(h);
+    if (!ok) DeleteFileW(path.c_str());
+    return ok;
+}
+
 intptr_t WINAPI GetFilesW(GetFilesInfo* Info)
 {
     try
     {
-    if (!Info || !Info->hPanel || !Info->PanelItem) return FALSE;
-    if ((Info->OpMode & (OPM_VIEW | OPM_QUICKVIEW)) == 0) return FALSE;
-    TomlPanel* p = reinterpret_cast<TomlPanel*>(Info->hPanel);
-    std::wstring destDir = Info->DestPath ? Info->DestPath : L"";
-    if (destDir.empty())
-    {
-        wchar_t current[MAX_PATH * 4]{};
-        const DWORD length = GetCurrentDirectoryW(static_cast<DWORD>(sizeof(current) / sizeof(current[0])), current);
-        if (length == 0 || length >= sizeof(current) / sizeof(current[0])) return FALSE;
-        destDir = current;
-    }
-    bool allOk = true;
-    for (size_t i = 0; i < Info->ItemsNumber; ++i)
-    {
-        const bool parentItem = Info->PanelItem[i].FileName &&
-            std::wcscmp(Info->PanelItem[i].FileName, L"..") == 0;
-        const intptr_t raw = reinterpret_cast<intptr_t>(Info->PanelItem[i].UserData.Data);
-        const TomlTreeNode* node = parentItem
-            ? p->document.Tree().Get(p->document.CurrentNode())
-            : p->document.Tree().Get(static_cast<int>(raw - 1));
-        if (!node) { allOk = false; continue; }
+        if (!Info || !Info->hPanel || !Info->PanelItem || Info->ItemsNumber == 0)
+            return FALSE;
 
-        std::string fragment;
-        if (parentItem && p->document.CurrentNode() == 0)
-            fragment = p->document.Source().text;
-        else if (!TomlDocument::IsContainer(node->kind))
-            fragment = node->value;
-        else if (node->source.editFirstLine >= 0 && node->source.editLastLine >= node->source.editFirstLine)
-            fragment = p->document.Source().Extract(node->source.editFirstLine, node->source.editLastLine);
-        if (fragment.empty()) { allOk = false; continue; }
+        TomlPanel* panel = reinterpret_cast<TomlPanel*>(Info->hPanel);
+        std::wstring destDir = Info->DestPath ? Info->DestPath : L"";
+        if (destDir.empty())
+        {
+            wchar_t current[MAX_PATH * 4]{};
+            const DWORD length = GetCurrentDirectoryW(
+                static_cast<DWORD>(sizeof(current) / sizeof(current[0])), current);
+            if (length == 0 || length >= sizeof(current) / sizeof(current[0]))
+                return FALSE;
+            destDir = current;
+        }
 
-        std::wstring name = parentItem
-            ? (node->key.empty() ? FileStem(p->fileName) : SafeName(node->key))
-            : SafeName(node->key);
-        name += L".toml";
-        std::wstring out = destDir;
-        if (!out.empty() && out.back() != L'\\' && out.back() != L'/') out += L'\\';
-        out += name;
-        HANDLE h = CreateFileW(out.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) { allOk = false; continue; }
-        DWORD written = 0;
-        const BOOL ok = WriteFile(h, fragment.data(), static_cast<DWORD>(fragment.size()), &written, nullptr);
-        CloseHandle(h);
-        if (!ok || written != fragment.size()) allOk = false;
-    }
-    return allOk ? TRUE : FALSE;
+        bool allOk = true;
+        for (size_t i = 0; i < Info->ItemsNumber; ++i)
+        {
+            const PluginPanelItem& item = Info->PanelItem[i];
+            const bool parentItem = item.FileName &&
+                std::wcscmp(item.FileName, L"..") == 0;
 
+            const intptr_t raw = reinterpret_cast<intptr_t>(item.UserData.Data);
+            const TomlTreeNode* node = parentItem
+                ? panel->document.Tree().Get(panel->document.CurrentNode())
+                : (raw > 0
+                    ? panel->document.Tree().Get(static_cast<int>(raw - 1))
+                    : nullptr);
+            if (!node)
+            {
+                allOk = false;
+                continue;
+            }
+
+            std::string fragment;
+            if (parentItem && panel->document.CurrentNode() == 0)
+            {
+                fragment = panel->document.Source().WithBom();
+            }
+            else if (TomlDocument::IsContainer(node->kind))
+            {
+                int firstLine = -1;
+                int lastLine = -1;
+                CollectSourceRange(panel, node, firstLine, lastLine);
+                if (firstLine >= 0 && lastLine >= firstLine)
+                    fragment = panel->document.Source().Extract(firstLine, lastLine);
+            }
+            else if (node->source.record &&
+                node->source.record->kind == TomlSourceRecord::Assignment &&
+                node->source.record->fullPath == node->path &&
+                node->source.editFirstLine >= 0 &&
+                node->source.editLastLine >= node->source.editFirstLine)
+            {
+                fragment = panel->document.Source().Extract(
+                    node->source.editFirstLine, node->source.editLastLine);
+            }
+            else
+            {
+                // Array elements have no independent assignment in the source.
+                // Export their value as a valid standalone TOML assignment.
+                fragment = "value = " + node->value + "\n";
+            }
+
+            if (fragment.empty() && !(parentItem && panel->document.CurrentNode() == 0))
+            {
+                allOk = false;
+                continue;
+            }
+
+            std::wstring name;
+            if (parentItem)
+            {
+                name = panel->document.CurrentNode() == 0
+                    ? FileStem(panel->fileName)
+                    : BaseName(panel->currentDir);
+            }
+            else if (item.FileName && *item.FileName)
+            {
+                name = FileStem(item.FileName);
+            }
+            else
+            {
+                name = SafeName(node->key);
+            }
+            if (name.empty()) name = L"export";
+            name += L".toml";
+
+            std::wstring output = destDir;
+            if (!output.empty() && output.back() != L'\\' && output.back() != L'/')
+                output += L'\\';
+            output += name;
+
+            if (!WriteExportFile(output, fragment))
+                allOk = false;
+        }
+        return allOk ? TRUE : FALSE;
     }
     catch (...) { return FALSE; }
 }
