@@ -59,13 +59,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path bin | Out-Null
 
-          cl /nologo /EHsc /std:c++17 /MD /O2 /W3 /utf-8 /DUNICODE /D_UNICODE /I third_party/far-sdk /I toml11/single_include /I src /c src/plugin.cpp /Fo:bin/FarToml.obj
+          cl /nologo /EHsc /std:c++17 /MD /O2 /Gy /Gw /W3 /utf-8 /DUNICODE /D_UNICODE /I third_party/far-sdk /I toml11/single_include /I src /c src/plugin.cpp /Fo:bin/FarToml.obj
           if ($LASTEXITCODE -ne 0) { throw "Plugin compilation failed" }
 
           rc /nologo /I src /Fo bin/far-toml.res src/far-toml.rc
           if ($LASTEXITCODE -ne 0) { throw "Resource compilation failed" }
 
-          link /nologo /DLL /OUT:bin/far-toml.dll /DEF:src/far-toml.def bin/FarToml.obj bin/far-toml.res kernel32.lib user32.lib
+          link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /OUT:bin/far-toml.dll /DEF:src/far-toml.def bin/FarToml.obj bin/far-toml.res kernel32.lib user32.lib
           if ($LASTEXITCODE -ne 0) { throw "DLL linking failed" }
 
           Copy-Item help/FarTomlRus.hlf, help/FarTomlEng.hlf bin/
