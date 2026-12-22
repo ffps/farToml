@@ -135,7 +135,7 @@ static void ShowError(const std::wstring& path, const std::string& error, int er
     for (const auto& line : lines) items.push_back(line.c_str());
 
     const intptr_t result = g_fpsi.Message(&PluginGuid, &DialogGuid,
-        FMSG_WARNING, nullptr, items.data(), items.size(), 2);
+        FMSG_WARNING | FMSG_LEFTALIGN, nullptr, items.data(), items.size(), 2);
     if (result == 0 && g_fpsi.Editor)
         g_fpsi.Editor(path.c_str(), L"FarToml - TOML error",
             -1, -1, -1, -1, EF_NONE,
@@ -789,11 +789,67 @@ intptr_t WINAPI ProcessPanelInputW(const ProcessPanelInputInfo* Info)
 
     if (key == VK_F1)
         return ShowPluginHelp() ? TRUE : FALSE;
-    if (key != VK_F3) return FALSE;
 
     try
     {
         TomlPanel* panel = reinterpret_cast<TomlPanel*>(Info->hPanel);
+
+        if (key == VK_F4)
+        {
+            if (!g_fpsi.Editor) return FALSE;
+
+            bool isParent = false;
+            const TomlTreeNode* node = CurrentPanelNode(panel, Info->hPanel, isParent);
+            if (!node) return FALSE;
+
+            int startLine = 0;
+            if (!isParent)
+            {
+                if (node->source.editFirstLine >= 0)
+                    startLine = node->source.editFirstLine;
+                else if (node->source.codeFirstLine >= 0)
+                    startLine = node->source.codeFirstLine;
+            }
+
+            const intptr_t editorResult = g_fpsi.Editor(
+                panel->fileName.c_str(), L"FarToml - TOML",
+                -1, -1, -1, -1, EF_NONE, startLine, 0, CP_UTF8);
+            if (editorResult == EEC_OPEN_ERROR) return FALSE;
+
+            const std::wstring oldDir = panel->currentDir;
+            TomlDocument updated;
+            std::string error;
+            if (!LoadDocument(panel->fileName, updated, error))
+            {
+                ShowError(panel->fileName, error, updated.ErrorLine());
+                return TRUE;
+            }
+
+            panel->document = std::move(updated);
+            panel->currentDir.clear();
+            if (!oldDir.empty())
+            {
+                const std::wstring dir = L"\\" + oldDir;
+                SetDirectoryInfo setDir{};
+                setDir.StructSize = sizeof(setDir);
+                setDir.hPanel = Info->hPanel;
+                setDir.Dir = dir.c_str();
+                if (!SetDirectoryW(&setDir))
+                {
+                    panel->document.ToRoot();
+                    panel->currentDir.clear();
+                }
+            }
+
+            if (g_fpsi.PanelControl)
+            {
+                g_fpsi.PanelControl(Info->hPanel, FCTL_UPDATEPANEL, 1, nullptr);
+                g_fpsi.PanelControl(Info->hPanel, FCTL_REDRAWPANEL, 0, nullptr);
+            }
+            return TRUE;
+        }
+
+        if (key != VK_F3) return FALSE;
         bool isParent = false;
         const TomlTreeNode* node = CurrentPanelNode(panel, Info->hPanel, isParent);
         if (!node) return FALSE;
