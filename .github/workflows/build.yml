@@ -47,27 +47,18 @@ jobs:
           & ./build-tests/tomldocument-test.exe
           if ($LASTEXITCODE -ne 0) { throw "tomldocument-test failed" }
 
-      - name: Build plugin DLL variants
+      - name: Build optimized plugin DLL
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path bin | Out-Null
-
-          # Baseline: current speed-oriented optimization settings.
-          cl /nologo /EHsc /std:c++17 /MD /O2 /Gy /Gw /W3 /utf-8 /DUNICODE /D_UNICODE /I third_party/far-sdk /I toml11/single_include /I src /c src/plugin.cpp /Fo:bin/FarToml.obj
-          if ($LASTEXITCODE -ne 0) { throw "Baseline plugin compilation failed" }
-          rc /nologo /I src /Fo bin/far-toml.res src/far-toml.rc
+          cl /nologo /EHsc /std:c++17 /MD /O1 /Gy /Gw /GL /W3 /utf-8 /DUNICODE /D_UNICODE /I third_party/far-sdk /I toml11/single_include /I src /c src/plugin.cpp /Fo:bin/FarToml.obj
+          if ($LASTEXITCODE -ne 0) { throw "Plugin compilation failed" }
+          rc /nologo /I src /Fo bin/FarToml.res src/far-toml.rc
           if ($LASTEXITCODE -ne 0) { throw "Resource compilation failed" }
-          link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /OUT:bin/far-toml.dll /DEF:src/far-toml.def bin/FarToml.obj bin/far-toml.res kernel32.lib user32.lib
-          if ($LASTEXITCODE -ne 0) { throw "Baseline DLL linking failed" }
-
-          # Size-oriented candidate: /O1 plus whole-program optimization.
-          cl /nologo /EHsc /std:c++17 /MD /O1 /Gy /Gw /GL /W3 /utf-8 /DUNICODE /D_UNICODE /I third_party/far-sdk /I toml11/single_include /I src /c src/plugin.cpp /Fo:bin/FarToml-size.obj
-          if ($LASTEXITCODE -ne 0) { throw "Compact plugin compilation failed" }
-          link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /OUT:bin/far-toml-size.dll /DEF:src/far-toml.def bin/FarToml-size.obj bin/far-toml.res kernel32.lib user32.lib
-          if ($LASTEXITCODE -ne 0) { throw "Compact DLL linking failed" }
-
-          Write-Host "DLL sizes:"
-          Get-Item bin/far-toml.dll, bin/far-toml-size.dll | Select-Object Name, Length | Format-Table -AutoSize
+          link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /OUT:bin/FarToml.dll /DEF:src/far-toml.def bin/FarToml.obj bin/FarToml.res kernel32.lib user32.lib
+          if ($LASTEXITCODE -ne 0) { throw "DLL linking failed" }
+          Write-Host "FarToml.dll size:"
+          Get-Item bin/FarToml.dll | Select-Object Name, Length | Format-Table -AutoSize
           Copy-Item help/FarTomlRus.hlf, help/FarTomlEng.hlf bin/
 
       - name: Prepare release package
@@ -75,7 +66,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release/FarToml | Out-Null
-          Copy-Item bin/far-toml.dll, bin/FarTomlRus.hlf, bin/FarTomlEng.hlf release/FarToml/
+          Copy-Item bin/FarToml.dll, bin/FarTomlRus.hlf, bin/FarTomlEng.hlf release/FarToml/
           Compress-Archive -Path release/FarToml -DestinationPath release/FarToml.zip -Force
 
       - name: Upload build artifact
@@ -83,8 +74,7 @@ jobs:
         with:
           name: FarToml-${{ github.sha }}
           path: |
-            bin/far-toml.dll
-            bin/far-toml-size.dll
+            bin/FarToml.dll
             bin/FarTomlRus.hlf
             bin/FarTomlEng.hlf
           if-no-files-found: error
