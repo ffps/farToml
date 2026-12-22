@@ -14,29 +14,23 @@ call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64 %SDKVER% -vcvars_ver=14.16.2702
 if errorlevel 1 exit /b 1
 
 if not exist "%ROOT%\bin" mkdir "%ROOT%\bin"
+if exist "%ROOT%\bin\far-toml.dll" del /q "%ROOT%\bin\far-toml.dll"
+if exist "%ROOT%\bin\far-toml-size.dll" del /q "%ROOT%\bin\far-toml-size.dll"
 
 echo.
-echo === Building baseline DLL (/O2) ===
-cl /nologo /EHsc /std:c++17 /MD /O2 /Gy /Gw /W3 /utf-8 /DUNICODE /D_UNICODE /I"%ROOT%\third_party\far-sdk" /I"%ROOT%\toml11\single_include" /I"%ROOT%\src" /c "%ROOT%\src\plugin.cpp" /Fo"%ROOT%\bin\FarToml.obj"
+echo === Building FarToml.dll (/O1 /GL) ===
+cl /nologo /EHsc /std:c++17 /MD /O1 /Gy /Gw /GL /W3 /utf-8 /DUNICODE /D_UNICODE /I"%ROOT%\third_party\far-sdk" /I"%ROOT%\toml11\single_include" /I"%ROOT%\src" /c "%ROOT%\src\plugin.cpp" /Fo"%ROOT%\bin\FarToml.obj"
 if errorlevel 1 exit /b 1
-rc /nologo /I"%ROOT%\src" /Fo"%ROOT%\bin\far-toml.res" "%ROOT%\src\far-toml.rc"
+rc /nologo /I"%ROOT%\src" /Fo"%ROOT%\bin\FarToml.res" "%ROOT%\src\far-toml.rc"
 if errorlevel 1 exit /b 1
-link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /OUT:"%ROOT%\bin\far-toml.dll" /DEF:"%ROOT%\src\far-toml.def" "%ROOT%\bin\FarToml.obj" "%ROOT%\bin\far-toml.res" kernel32.lib user32.lib
-if errorlevel 1 exit /b 1
-
-echo.
-echo === Building compact DLL (/O1 /GL) ===
-cl /nologo /EHsc /std:c++17 /MD /O1 /Gy /Gw /GL /W3 /utf-8 /DUNICODE /D_UNICODE /I"%ROOT%\third_party\far-sdk" /I"%ROOT%\toml11\single_include" /I"%ROOT%\src" /c "%ROOT%\src\plugin.cpp" /Fo"%ROOT%\bin\FarToml-size.obj"
-if errorlevel 1 exit /b 1
-link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /OUT:"%ROOT%\bin\far-toml-size.dll" /DEF:"%ROOT%\src\far-toml.def" "%ROOT%\bin\FarToml-size.obj" "%ROOT%\bin\far-toml.res" kernel32.lib user32.lib
+link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /OUT:"%ROOT%\bin\FarToml.dll" /DEF:"%ROOT%\src\far-toml.def" "%ROOT%\bin\FarToml.obj" "%ROOT%\bin\FarToml.res" kernel32.lib user32.lib
 if errorlevel 1 exit /b 1
 
 echo.
-echo === DLL sizes ===
-for %%F in ("%ROOT%\bin\far-toml.dll" "%ROOT%\bin\far-toml-size.dll") do echo %%~nxF  %%~zF bytes
+for %%F in ("%ROOT%\bin\FarToml.dll") do echo FarToml.dll  %%~zF bytes
 
 if exist "%ROOT%\help\FarTomlRus.hlf" copy /y "%ROOT%\help\FarTomlRus.hlf" "%ROOT%\bin\" >nul
 if exist "%ROOT%\help\FarTomlEng.hlf" copy /y "%ROOT%\help\FarTomlEng.hlf" "%ROOT%\bin\" >nul
 
 echo.
-echo SUCCESS: both DLL variants are in "%ROOT%\bin"
+echo SUCCESS: "%ROOT%\bin\FarToml.dll"
