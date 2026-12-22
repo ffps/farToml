@@ -1,4 +1,4 @@
-LIBRARY "far-toml"
+LIBRARY "FarToml"
 EXPORTS
 SetStartupInfoW
 GetGlobalInfoW
